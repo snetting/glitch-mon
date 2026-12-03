@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import re
+from word_filter import sentence_vocabulary
 
 app = FastAPI()
 
@@ -221,6 +222,7 @@ async def get_stats(
         "time_span_seconds": selected_seconds,
         "range_start": range_start,
         "range_end": range_end,
+        "sentence_vocabulary": sentence_vocabulary(anomalies),
     }
 
 
@@ -235,33 +237,30 @@ async def sentence_for_window(window: SentenceWindow):
     if window.time_span not in TIME_SPANS:
         raise HTTPException(status_code=400, detail="Unknown time span")
     stats = await get_stats(window.time_span, window.start, window.end)
-    words = sorted({
-        word.strip().lower()
-        for anomaly in stats["anomalies"]
-        for word in (anomaly["detected_words"] or "").split(",")
-        if re.fullmatch(r"[A-Za-z]{4,}", word.strip())
-    })
+    vocabulary = stats["sentence_vocabulary"]
+    words = vocabulary["words"]
+    word_details = {"words": words, "vocabulary": vocabulary}
     if len(words) < 3:
-        return {"status": "waiting", "words": words,
-                "message": "At least three distinct leaked words are needed in this time window."}
+        return {"status": "waiting", **word_details,
+                "message": "At least three qualifying leaked words are needed in this time window."}
     if not LLM_API_TOKEN:
-        return {"status": "unavailable", "words": words,
+        return {"status": "unavailable", **word_details,
                 "message": "Sentence generation is not configured on the server."}
 
     # Cache by the complete word set so overlapping windows and dashboard polling
     # share results. A lock coalesces requests from simultaneous viewers.
-    key = hashlib.sha256(json.dumps([LLM_API, LLM_MODEL, words, 1]).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([LLM_API, LLM_MODEL, words, 2]).encode()).hexdigest()
     async with sentence_lock:
         with closing(sqlite3.connect(DB_FILE)) as conn, conn:
             cached = conn.execute("SELECT sentence FROM sentences WHERE cache_key = ?", (key,)).fetchone()
         if cached:
-            return {"status": "ready", "words": words, "sentence": cached[0]}
+            return {"status": "ready", **word_details, "sentence": cached[0]}
         now = time.monotonic()
         for failed_key, retry_at in list(sentence_failures.items()):
             if retry_at <= now:
                 del sentence_failures[failed_key]
         if key in sentence_failures:
-            return {"status": "error", "words": words,
+            return {"status": "error", **word_details,
                     "message": "Sentence generation is temporarily unavailable; retrying shortly."}
         try:
             async with httpx.AsyncClient(timeout=60) as client:
@@ -292,13 +291,13 @@ async def sentence_for_window(window: SentenceWindow):
                     raise ValueError("LLM response did not include all supplied words")
             with closing(sqlite3.connect(DB_FILE)) as conn, conn:
                 conn.execute("INSERT OR REPLACE INTO sentences VALUES (?, ?)", (key, sentence))
-            return {"status": "ready", "words": words, "sentence": sentence}
+            return {"status": "ready", **word_details, "sentence": sentence}
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             # Keep endpoint details, credentials and upstream response bodies out
             # of the public API and logs. Back off rather than retry every poll.
             logger.warning("Sentence generation failed; retrying after 60 seconds")
             sentence_failures[key] = time.monotonic() + 60
-            return {"status": "error", "words": words,
+            return {"status": "error", **word_details,
                     "message": "Sentence generation is temporarily unavailable; retrying shortly."}
 
 @app.get("/")

@@ -58,11 +58,20 @@ The dashboard uses OpenStreetMap tiles with visible attribution; no map API key 
 See the [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
 
 The **Meaning from Randomness** panel creates a sentence when the selected time window
-contains at least three distinct leaked words. It uses all those words and updates when
+contains at least three qualifying leaked words. It uses all qualifying words and updates when
 the window or word set changes, showing a waiting message while the LLM responds.
 Sentences are creative interpretations of random words. Successful results are saved in
 SQLite and reused for identical word sets, including across server restarts. Failed calls
 back off for a minute before retrying.
+
+Sentence words must appear as lowercase entries in Debian's American English dictionary
+(excluding name/acronym-only entries) and meet a minimum English usage frequency from
+`wordfreq`. The default Zipf cutoff is 3.5; set `SENTENCE_MIN_ZIPF` in `server.env` to tune
+it (higher is stricter). Frequency measures commonness, not inherent meaning. Words with
+both an ordinary meaning and a name/acronym usage may still qualify. Original detections
+stay visible in **Leaked Words**. The sentence panel below it shows the qualifying words
+and expandable scores and reasons for exclusions. Filtering happens on the server and
+also applies to historical windows; clients do not need to be updated.
 
 To enable sentences, create a private `server.env` file (ignored by Git) before running
 `./run-server.sh`:

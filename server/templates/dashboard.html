@@ -39,6 +39,8 @@
         .sentence-panel h2 { font-size: 1em; margin: 0 0 10px; text-transform: uppercase; letter-spacing: 2px; }
         #sentence-text { color: #fff; line-height: 1.5; margin: 8px 0; }
         #sentence-words { color: #090; font-size: 0.8em; overflow-wrap: anywhere; }
+        #sentence-filter { margin-top: 12px; color: #090; font-size: 0.8em; line-height: 1.5; }
+        #sentence-filter summary { cursor: pointer; }
         @media (max-width: 700px) {
             body { padding: 10px; }
             .container, .info-section { grid-template-columns: minmax(0, 1fr); }
@@ -92,12 +94,6 @@
             <div style="margin-top:20px;">ANOMALIES IN SELECTED SPAN:</div>
             <div id="glitch-list" class="glitch-list"></div>
         </div>
-        <section class="sentence-panel" aria-labelledby="sentence-title">
-            <h2 id="sentence-title">Meaning from Randomness</h2>
-            <div class="word-explainer">A creative sentence using the leaked words in your selected time window.</div>
-            <p id="sentence-text" role="status" aria-live="polite" aria-busy="true">Loading selected words… please wait…</p>
-            <div id="sentence-words"></div>
-        </section>
         <div class="chart-container">
             <canvas id="correlationChart"></canvas>
         </div>
@@ -111,6 +107,17 @@
                 <span style="color: #030;">No leaked words in selected span.</span>
             </div>
         </div>
+
+        <section class="sentence-panel" aria-labelledby="sentence-title">
+            <h2 id="sentence-title">Meaning from Randomness</h2>
+            <div class="word-explainer">A creative sentence using common English words from your selected time window. Names, acronyms and uncommon words are filtered out; all original detections remain above.</div>
+            <p id="sentence-text" role="status" aria-live="polite" aria-busy="true">Loading selected words… please wait…</p>
+            <div id="sentence-words"></div>
+            <details id="sentence-filter" hidden>
+                <summary id="sentence-filter-summary">Word selection</summary>
+                <div id="sentence-filter-details"></div>
+            </details>
+        </section>
 
         <div class="info-section">
             <div class="info-card">
@@ -157,21 +164,33 @@
             sentenceKey = null;
             sentenceRetryAt = 0;
             document.getElementById('sentence-words').textContent = '';
+            document.getElementById('sentence-filter').hidden = true;
             sentenceStatus('Loading selected words… please wait…', true);
         }
 
         async function updateSentence(data, version) {
-            const words = [...new Set(data.anomalies.flatMap(a =>
-                (a.detected_words || '').split(',').map(w => w.trim().toLowerCase())
-                    .filter(w => /^[a-z]{4,}$/.test(w))
-            ))].sort();
+            const vocabulary = data.sentence_vocabulary;
+            const words = vocabulary.words;
             const key = JSON.stringify(words);
-            document.getElementById('sentence-words').textContent = words.length ? `Words: ${words.join(', ')}` : '';
+            document.getElementById('sentence-words').textContent = words.length ? `Words for sentence: ${words.join(', ')}` : 'No qualifying words in this window.';
+            const excluded = vocabulary.excluded;
+            document.getElementById('sentence-filter').hidden = !(words.length || excluded.length);
+            document.getElementById('sentence-filter-summary').textContent = `Word selection: ${words.length} qualified, ${excluded.length} excluded`;
+            const details = document.getElementById('sentence-filter-details');
+            details.replaceChildren();
+            const explanation = document.createElement('p');
+            explanation.textContent = `Commonness score: higher means more frequent in English. Minimum ${vocabulary.minimum_score}; ordinary lowercase dictionary entries only.`;
+            details.appendChild(explanation);
+            for (const item of [...vocabulary.qualified, ...excluded]) {
+                const row = document.createElement('div');
+                row.textContent = `${item.word} (${item.score.toFixed(2)}) — ${item.reason || 'Qualified'}`;
+                details.appendChild(row);
+            }
             if (words.length < 3) {
                 if (sentenceRequest) sentenceRequest.abort();
                 sentenceRequest = null;
                 sentenceKey = key;
-                sentenceStatus('At least three distinct leaked words are needed in this time window.');
+                sentenceStatus('At least three qualifying leaked words are needed in this time window.');
                 return;
             }
             if (key === sentenceKey && (sentenceRequest || Date.now() < sentenceRetryAt)) return;

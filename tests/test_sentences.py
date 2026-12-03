@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import time
 import unittest
@@ -20,11 +21,20 @@ class SentenceTests(unittest.IsolatedAsyncioTestCase):
         server = Path(__file__).resolve().parents[1] / "server"
         spec = importlib.util.spec_from_file_location("glitch_server", server / "main.py")
         self.app = importlib.util.module_from_spec(spec)
+        dictionary = Path(self.temp.name) / "dictionary"
+        dictionary.write_text("moon\nstar\nnight\ncloud\nwent\ntong\nides\nRico\nOSHA\n")
+        filter_spec = importlib.util.spec_from_file_location("word_filter", server / "word_filter.py")
+        self.word_filter = importlib.util.module_from_spec(filter_spec)
         previous = os.getcwd()
         try:
             os.chdir(server)
-            with patch.dict(os.environ, {"DB_FILE": str(Path(self.temp.name) / "test.db")}):
-                spec.loader.exec_module(self.app)
+            with patch.dict(os.environ, {
+                "DB_FILE": str(Path(self.temp.name) / "test.db"),
+                "SENTENCE_DICTIONARY": str(dictionary), "SENTENCE_MIN_ZIPF": "3.5",
+            }):
+                filter_spec.loader.exec_module(self.word_filter)
+                with patch.dict(sys.modules, {"word_filter": self.word_filter}):
+                    spec.loader.exec_module(self.app)
         finally:
             os.chdir(previous)
         self.app.LLM_API_TOKEN = "test-token"
@@ -117,3 +127,36 @@ class SentenceTests(unittest.IsolatedAsyncioTestCase):
         self.app.LLM_API_TOKEN = ""
         result = await self.app.sentence_for_window(self.app.SentenceWindow())
         self.assertEqual(result["status"], "unavailable")
+
+    async def test_filters_obscure_words_names_and_acronyms_before_threshold(self):
+        self.add_words("went, tong, rico, osha, ides")
+        with patch.object(self.app.httpx, "AsyncClient") as client:
+            result = await self.app.sentence_for_window(self.app.SentenceWindow())
+        self.assertEqual(result["status"], "waiting")
+        self.assertEqual(result["words"], ["went"])
+        excluded = {item["word"]: item for item in result["vocabulary"]["excluded"]}
+        self.assertEqual(set(excluded), {"tong", "rico", "osha", "ides"})
+        self.assertIn("Uncommon", excluded["tong"]["reason"])
+        self.assertIn("name or acronym", excluded["rico"]["reason"])
+        client.assert_not_called()
+
+    async def test_raw_detections_preserved_and_excluded_words_never_sent(self):
+        original = "moon, star, night, Rico, OSHA, tong, ides"
+        self.add_words(original)
+        stats = await self.app.get_stats("all")
+        self.assertEqual(stats["anomalies"][0]["detected_words"], original)
+        self.assertEqual(stats["sentence_vocabulary"]["words"], ["moon", "night", "star"])
+        mock, client = self.llm("The moon and star light the night.")
+        with mock:
+            result = await self.app.sentence_for_window(self.app.SentenceWindow())
+        self.assertEqual(result["status"], "ready")
+        import json
+        supplied = json.loads(client.post.call_args.kwargs["json"]["messages"][1]["content"])
+        self.assertEqual(supplied["words"], ["moon", "night", "star"])
+
+    def test_frequency_cutoff_can_be_tuned(self):
+        with patch.object(self.word_filter, "MIN_FREQUENCY", 8):
+            self.word_filter.assess_word.cache_clear()
+            result = self.word_filter.sentence_vocabulary([{"detected_words": "went"}])
+        self.assertEqual(result["words"], [])
+        self.assertEqual(result["minimum_score"], 8)
