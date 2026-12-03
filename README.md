@@ -54,6 +54,29 @@ For custom or experimental deployments, the server runs via Docker. By default, 
 *   **Web Dashboard:** `http://localhost:8002/`
 *   **Mobile PWA Node:** `http://localhost:8002/static/mobile.html`
 
+The dashboard uses OpenStreetMap tiles with visible attribution; no map API key is needed.
+See the [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
+
+The **Meaning from Randomness** panel creates a sentence when the selected time window
+contains at least three distinct leaked words. It uses all those words and updates when
+the window or word set changes, showing a waiting message while the LLM responds.
+Sentences are creative interpretations of random words. Successful results are saved in
+SQLite and reused for identical word sets, including across server restarts. Failed calls
+back off for a minute before retrying.
+
+To enable sentences, create a private `server.env` file (ignored by Git) before running
+`./run-server.sh`:
+
+```ini
+LLM_API=https://openwebui.track3.org.uk/api/chat/completions
+LLM_MODEL=qwen-general14b
+LLM_API_TOKEN=your-token
+```
+
+Use `chmod 600 server.env` to protect the token. These settings follow the FreeDV
+reporter's integration; requests run on the server and the token is never sent to the
+browser. `SERVER_ENV_FILE` can point to an alternative Docker/Podman environment file.
+
 ### Running a Client Node
 
 You can run the client node using either Docker or Podman. By default, point `SERVER_URL` at the shared central server (`http://www.track3.org.uk:8002`) so your node contributes to the public network. Use a custom `SERVER_URL` only if you intentionally want a private or test network.

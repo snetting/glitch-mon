@@ -35,6 +35,15 @@
             height: 400px; box-sizing: border-box; min-height: 0;
         }
         .chart-container { grid-column: span 2; height: 300px; border: 1px solid #0f0; padding: 10px; }
+        .sentence-panel { grid-column: span 2; border: 1px solid #0f0; padding: 15px; background: #050505; }
+        .sentence-panel h2 { font-size: 1em; margin: 0 0 10px; text-transform: uppercase; letter-spacing: 2px; }
+        #sentence-text { color: #fff; line-height: 1.5; margin: 8px 0; }
+        #sentence-words { color: #090; font-size: 0.8em; overflow-wrap: anywhere; }
+        @media (max-width: 700px) {
+            body { padding: 10px; }
+            .container, .info-section { grid-template-columns: minmax(0, 1fr); }
+            .container > * { grid-column: 1; min-width: 0; }
+        }
         .glitch-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; font-size: 0.8em; margin-top: 10px; border-top: 1px solid #030; }
         .word-panel { grid-column: span 2; border: 1px solid #0f0; padding: 15px; background: #050505; margin-top: 10px; }
         .word-explainer { color: #090; font-size: 0.82em; line-height: 1.45; margin-bottom: 14px; }
@@ -83,6 +92,12 @@
             <div style="margin-top:20px;">ANOMALIES IN SELECTED SPAN:</div>
             <div id="glitch-list" class="glitch-list"></div>
         </div>
+        <section class="sentence-panel" aria-labelledby="sentence-title">
+            <h2 id="sentence-title">Meaning from Randomness</h2>
+            <div class="word-explainer">A creative sentence using the leaked words in your selected time window.</div>
+            <p id="sentence-text" role="status" aria-live="polite" aria-busy="true">Loading selected words… please wait…</p>
+            <div id="sentence-words"></div>
+        </section>
         <div class="chart-container">
             <canvas id="correlationChart"></canvas>
         </div>
@@ -117,14 +132,82 @@
 
     <script>
         const map = L.map('map').setView([20, 0], 2);
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png').addTo(map);
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }).addTo(map);
         let markers = [];
         let selectedTimeSpan = '24h';
         let selectedRange = null;
+        let selectionVersion = 0;
+        let sentenceRequest = null;
+        let sentenceKey = null;
+        let sentenceRetryAt = 0;
+
+        function sentenceStatus(message, busy = false) {
+            const panel = document.getElementById('sentence-text');
+            panel.textContent = message;
+            panel.setAttribute('aria-busy', String(busy));
+        }
+
+        function resetSentence() {
+            selectionVersion++;
+            if (sentenceRequest) sentenceRequest.abort();
+            sentenceRequest = null;
+            sentenceKey = null;
+            sentenceRetryAt = 0;
+            document.getElementById('sentence-words').textContent = '';
+            sentenceStatus('Loading selected words… please wait…', true);
+        }
+
+        async function updateSentence(data, version) {
+            const words = [...new Set(data.anomalies.flatMap(a =>
+                (a.detected_words || '').split(',').map(w => w.trim().toLowerCase())
+                    .filter(w => /^[a-z]{4,}$/.test(w))
+            ))].sort();
+            const key = JSON.stringify(words);
+            document.getElementById('sentence-words').textContent = words.length ? `Words: ${words.join(', ')}` : '';
+            if (words.length < 3) {
+                if (sentenceRequest) sentenceRequest.abort();
+                sentenceRequest = null;
+                sentenceKey = key;
+                sentenceStatus('At least three distinct leaked words are needed in this time window.');
+                return;
+            }
+            if (key === sentenceKey && (sentenceRequest || Date.now() < sentenceRetryAt)) return;
+            if (sentenceRequest) sentenceRequest.abort();
+            const controller = new AbortController();
+            sentenceRequest = controller;
+            sentenceKey = key;
+            sentenceStatus('Creating a sentence… please wait…', true);
+            try {
+                const response = await fetch('/api/sentence', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: controller.signal,
+                    body: JSON.stringify(data.range_start != null && data.range_end != null
+                        ? { start: data.range_start, end: data.range_end }
+                        : { time_span: selectedTimeSpan })
+                });
+                if (!response.ok) throw new Error('Sentence request failed');
+                const result = await response.json();
+                if (version !== selectionVersion || sentenceRequest !== controller) return;
+                sentenceStatus(result.sentence || result.message);
+                sentenceRetryAt = result.status === 'ready' || result.status === 'waiting' || result.status === 'unavailable'
+                    ? Infinity : Date.now() + 60000;
+            } catch (error) {
+                if (error.name === 'AbortError' || version !== selectionVersion || sentenceRequest !== controller) return;
+                sentenceStatus('Sentence generation is temporarily unavailable; retrying shortly.');
+                sentenceRetryAt = Date.now() + 60000;
+            } finally {
+                if (sentenceRequest === controller) sentenceRequest = null;
+            }
+        }
 
         function setTimeSpan(span, btn) {
             selectedTimeSpan = span;
             selectedRange = null;
+            resetSentence();
             document.querySelectorAll('.time-controls button').forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
             updateData();
@@ -150,6 +233,7 @@
             };
             document.querySelectorAll('.time-controls button').forEach(b => b.classList.remove('active'));
             document.getElementById('event-apply').classList.add('active');
+            resetSentence();
             updateData();
         }
 
@@ -230,9 +314,13 @@
         });
 
         async function updateData() {
+            const version = selectionVersion;
             try {
                 const response = await fetch(statsUrl());
+                if (!response.ok) throw new Error('Dashboard request failed');
                 const data = await response.json();
+                if (version !== selectionVersion) return;
+                updateSentence(data, version);
                 const now = Date.now() / 1000;
                 
                 document.getElementById('active-reporters').innerText = data.active_clients;
@@ -346,7 +434,12 @@
                 chart.data.datasets[0].data = scores;
                 chart.update('none');
 
-            } catch (e) { console.error(e); }
+            } catch (e) {
+                if (version === selectionVersion && sentenceKey === null) {
+                    sentenceStatus('Unable to load the selected words; retrying shortly.');
+                }
+                console.error(e);
+            }
         }
 
         setInterval(updateData, 5000);

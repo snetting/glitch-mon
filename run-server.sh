@@ -1,5 +1,6 @@
 #!/bin/bash
 # run-server.sh - Run the server using podman or docker
+set -euo pipefail
 
 if command -v podman &> /dev/null; then
     DOCKER_CMD="podman"
@@ -11,6 +12,10 @@ else
 fi
 
 PORT=${SERVER_PORT:-8002}
+ENV_ARGS=()
+if [ -f "${SERVER_ENV_FILE:-server.env}" ]; then
+    ENV_ARGS=(--env-file "${SERVER_ENV_FILE:-server.env}")
+fi
 
 # Stop and remove existing container if it exists (Docker doesn't support --replace)
 if [ "$DOCKER_CMD" = "docker" ]; then
@@ -29,6 +34,7 @@ echo "Starting Server on port $PORT..."
 $DOCKER_CMD run -d \
   --name glitch-server \
   $REPLACE_FLAG \
+  "${ENV_ARGS[@]}" \
   -p $PORT:8000 \
   -v "$(pwd)/server/anomalies.db:/app/anomalies.db" \
   --restart unless-stopped \
